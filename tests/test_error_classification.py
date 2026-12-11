@@ -68,3 +68,30 @@ def test_upstream_400_stays_input_fixable(monkeypatch):
     with pytest.raises(openverse.OpenverseError) as exc:
         openverse._get("/images/", {"q": "x"})
     assert "[INPUT_FIXABLE" in str(exc.value)
+
+
+def test_license_normalization_absorbs_combos_and_spdx(monkeypatch):
+    captured_params = []
+    def fake_get(path, params):
+        captured_params.append((path, params))
+        return {"results": [], "result_count": 0}
+    monkeypatch.setattr(openverse, "_get", fake_get)
+
+    openverse.search_images("forest", license="pdm,cc0")
+    openverse.search_audio("rain", license="cc-by-sa-4.0")
+    openverse.search_audio("piano", license="cc0,cc-by")
+    assert captured_params[0][1]["license"] == "pdm,cc0"
+    assert captured_params[1][1]["license"] == "by-sa"
+    assert captured_params[2][1]["license"] == "cc0,by"
+
+    with pytest.raises(ValueError, match="INPUT_FIXABLE"):
+        openverse.search_images("forest", license="bogus-lic")
+
+
+def test_skill_read_lists_valid_slugs_on_misuse(captured, monkeypatch):
+    server, _ = captured
+    monkeypatch.setattr(server, "_fetch_skill_content", lambda key: (None, False))
+    bad_space = _payload(_run(server.skill_read("Tokyo Dome")))
+    bad_slug = _payload(_run(server.skill_read("paris")))
+    assert "setup" in bad_space["error"] and "find_images" in bad_space["error"]
+    assert "license-briefs" in bad_slug["error"] and "find_images" in bad_slug["error"]
