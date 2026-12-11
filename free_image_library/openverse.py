@@ -9,6 +9,7 @@ later via OPENVERSE_API_KEY for higher limits.
 """
 
 import os
+import re
 import time
 import threading
 
@@ -21,6 +22,16 @@ CACHE_TTL = 300  # 5 min: identical searches within a session cost nothing
 
 LICENSES = ("all", "cc", "cc0", "pdm", "by", "by-sa", "by-nc", "by-nc-sa",
             "by-nd", "by-nc-nd")
+_SPECIFIC_CC = ("by", "by-sa", "by-nc", "by-nc-sa", "by-nd", "by-nc-nd")
+_LICENSE_ALIASES = {
+    "publicdomain": "pdm",
+    "public-domain": "pdm",
+    "pd": "pdm",
+    "pdm": "pdm",
+    "cc0": "cc0",
+    "cc-0": "cc0",
+}
+_LICENSE_VERSION_RE = re.compile(r"-(?:\d+\.\d+)$")
 ASPECTS = ("wide", "square", "tall")
 SIZES = ("small", "medium", "large")
 
@@ -102,10 +113,54 @@ def _get(path, params):
     return data
 
 
-def _validate(license, aspect_ratio, size, extension):
-    if license not in LICENSES:
+def _normalize_license(license):
+    """Normalize single, SPDX-style, or comma-separated license filters."""
+    if license is None:
+        return "cc"
+    if not isinstance(license, str) or not license.strip():
         raise ValueError(f"Unknown license {license!r}. Candidates: "
                          f"{', '.join(LICENSES)}. [INPUT_FIXABLE]")
+    tokens = []
+    for part in license.split(","):
+        tok = part.strip().lower().replace("_", "-").replace(" ", "-")
+        if not tok:
+            continue
+        tok = _LICENSE_ALIASES.get(tok, tok)
+        tok = _LICENSE_VERSION_RE.sub("", tok)
+        tok = _LICENSE_ALIASES.get(tok, tok)
+        if tok not in LICENSES and tok.startswith("cc-"):
+            tok = tok[3:]
+            tok = _LICENSE_ALIASES.get(tok, tok)
+        if tok not in LICENSES:
+            raise ValueError(
+                f"Unknown license {license!r}. Candidates: {', '.join(LICENSES)} "
+                "(or comma-separated combinations like 'pdm,cc0'). [INPUT_FIXABLE]"
+            )
+        tokens.append(tok)
+    if not tokens:
+        raise ValueError(f"Unknown license {license!r}. Candidates: "
+                         f"{', '.join(LICENSES)}. [INPUT_FIXABLE]")
+    if "all" in tokens:
+        return "all"
+    if tokens == ["cc"]:
+        return "cc"
+    expanded = []
+    for tok in tokens:
+        for item in (_SPECIFIC_CC if tok == "cc" else (tok,)):
+            if item not in expanded:
+                expanded.append(item)
+    return ",".join(expanded)
+
+
+def _apply_license_param(params, norm_license):
+    if norm_license == "cc":
+        params["license_type"] = "all-cc"
+    elif norm_license not in ("all", None):
+        params["license"] = norm_license
+
+
+def _validate(license, aspect_ratio, size, extension):
+    norm_license = _normalize_license(license)
     if aspect_ratio is not None and aspect_ratio not in ASPECTS:
         raise ValueError(f"Unknown aspect_ratio {aspect_ratio!r}. Candidates: "
                          f"{', '.join(ASPECTS)}. [INPUT_FIXABLE]")
@@ -115,15 +170,13 @@ def _validate(license, aspect_ratio, size, extension):
     if extension is not None and extension not in ("jpg", "png", "gif", "svg"):
         raise ValueError(f"Unknown extension {extension!r}. Candidates: "
                          "jpg, png, gif, svg. [INPUT_FIXABLE]")
+    return norm_license
 
 
-def _params(query, license, aspect_ratio, size, extension, page, page_size):
+def _params(query, norm_license, aspect_ratio, size, extension, page, page_size):
     params = {"q": query, "page_size": page_size, "page": page,
               "mature": "false"}
-    if license == "cc":
-        params["license_type"] = "all-cc"
-    elif license not in ("all", None):
-        params["license"] = license
+    _apply_license_param(params, norm_license)
     if aspect_ratio:
         params["aspect_ratio"] = aspect_ratio
     if size:
@@ -178,8 +231,8 @@ def _audio_row(result):
 def search_images(query, license="cc", aspect_ratio=None, size=None,
                   extension=None, page=1, page_size=10):
     """CC image search. Returns (rows, result_count)."""
-    _validate(license, aspect_ratio, size, extension)
-    data = _get("/images/", _params(query, license, aspect_ratio, size,
+    norm_license = _validate(license, aspect_ratio, size, extension)
+    data = _get("/images/", _params(query, norm_license, aspect_ratio, size,
                                     extension, page, page_size))
     return ([_image_row(r) for r in data.get("results", [])],
             data.get("result_count", 0))
@@ -193,14 +246,9 @@ def get_image(image_id):
 
 def search_audio(query, license="cc", page=1, page_size=8):
     """CC audio search (music, sound effects, field recordings)."""
-    if license not in LICENSES:
-        raise ValueError(f"Unknown license {license!r}. Candidates: "
-                         f"{', '.join(LICENSES)}. [INPUT_FIXABLE]")
+    norm_license = _normalize_license(license)
     params = {"q": query, "page_size": page_size, "page": page, "mature": "false"}
-    if license == "cc":
-        params["license_type"] = "all-cc"
-    elif license not in ("all", None):
-        params["license"] = license
+    _apply_license_param(params, norm_license)
     data = _get("/audio/", params)
     return ([_audio_row(r) for r in data.get("results", [])],
             data.get("result_count", 0))

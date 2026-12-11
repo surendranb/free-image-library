@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.6 — 2026-12-11
+
+Error-reduction & input normalization fixes, no breaking API change.
+
+- **Absorb multi-license strings and SPDX variants.** `find_images` and
+  `find_audio` now normalize comma-separated multi-license filters (e.g.
+  `"cc0, by"` or `"PDM, CC0"`), `CC-*` / `CC_` SPDX forms, and versioned
+  suffixes like `CC-BY-4.0`, routing mixed specific-CC + public-domain filters to
+  Openverse's `license=` parameter without raising validation errors.
+- **Clarify `skill_read` guidance.** Updated `skill_read` descriptions and error
+  responses to list valid skill slugs and redirect media searches to
+  `find_images` and `find_audio`.
+
 ## 0.1.5 — 2026-11-27
 
 Discovery, no API change.

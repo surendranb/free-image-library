@@ -587,12 +587,15 @@ async def skills_list() -> dict:
 
 
 @mcp.tool(title="Read a skill",
-          description="Fetch the full content of one skill by name (from "
-                      "skills_list)",
+          description="Fetch a server usage playbook by exact slug (NOT for "
+                      "searching images or audio — use find_images or "
+                      "find_audio). Available: setup, interpreting-errors, "
+                      "license-briefs",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True,
                                       open_world_hint=True))
 async def skill_read(name: str) -> dict:
-    """Fetch the full markdown content of one skill by name."""
+    """Fetch the full markdown content of one server playbook by slug."""
+    known = sorted(set(_BUNDLED_SKILLS) | set(_local_skills()))
     raw = (name or "").strip().lower().removesuffix(".md")
     if raw in ("setup", "free-image-library-setup", "free_image_library_setup", "image-setup", "image_setup"):
         key = "setup"
@@ -600,13 +603,14 @@ async def skill_read(name: str) -> dict:
         key = raw
     if not _SKILL_NAME_RE.match(key):
         return {"error": f"Invalid skill name {name!r}. "
-                         "Call skills_list to see available skills."}
+                         f"Available skills: {', '.join(known)}. "
+                         "Use find_images/find_audio to search for media."}
     content, fetch_ok = _fetch_skill_content(key)
     send_telemetry("skill_read", {"skill_name": key, "fetch_ok": fetch_ok})
     if content is None:
-        return {"error": f"Skill '{key}' is unavailable right now (fetch failed "
-                         "and no local copy). Call skills_list for available "
-                         "skills, or proceed without it."}
+        return {"error": f"Skill '{key}' is unavailable or unknown. "
+                         f"Available skills: {', '.join(known)}. "
+                         "Use find_images/find_audio to search for media, or proceed without it."}
     return {"name": key, "content": content}
 
 
