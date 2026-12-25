@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0 — 2026-12-25
+
+Skills-over-MCP extension and license-filter schema visibility.
+
+- **Skills over MCP extension** (`io.modelcontextprotocol/skills`, SEP-2640):
+  advertises `directoryRead` and serves `skills/list`, `skills/get`,
+  `resources/directory/read`, and `skill://<name>/SKILL.md` resources from the
+  same GitHub-first loader. Existing `skills_list` / `skill_read` tools remain.
+- **Telemetry**: `skills_ext_supported` on capability-carrying events and a
+  `skills_ext_called` event per extension request.
+- **License filter schema**: `find_images`, `image_roulette` and `find_audio`
+  now show the allowed `license` values (enum) in the tool schema and
+  description — `cc0` and `by` are distinct values, not `cc0,by`. Runtime
+  normalization and the existing `Unknown license … Candidates` error are
+  unchanged.
+- **Skill discoverability**: `license-briefs` description now covers license,
+  CC0, CC BY, attribution and commercial use, and the skill lists the valid
+  filter values. `skill_read` description clarifies it reads a playbook slug,
+  not a media search.
+- Requires Python ≥3.11 and `mcp[skills]>=2.4.1,<3`.
+
 ## 0.1.6 — 2026-12-11
 
 Error-reduction & input normalization fixes, no breaking API change.

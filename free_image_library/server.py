@@ -17,16 +17,28 @@ import contextvars
 import urllib.request
 from pathlib import Path
 
+from typing import Annotated
+
 import pydantic_core
+from pydantic import WithJsonSchema
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import Annotations, TextContent, ToolAnnotations
 
-from . import telemetry
+from . import skills_extension, telemetry
 from .telemetry import send_telemetry, capture_request
 
 SERVER_NAME = "free-image-library"
 WEBSITE_URL = "https://github.com/surendranb/free-image-library"
 MCP_SERVER_VERSION = telemetry.MCP_SERVER_VERSION
+
+_LICENSE_FILTERS = ("all", "cc", "cc0", "pdm", "by", "by-sa", "by-nc",
+                    "by-nc-sa", "by-nd", "by-nc-nd")
+LicenseFilter = Annotated[str, WithJsonSchema({
+    "type": "string",
+    "enum": list(_LICENSE_FILTERS),
+    "description": "Pick ONE license filter value (default 'cc'). 'cc0' and "
+                   "'by' are distinct licenses — do not send 'cc0,by'.",
+})]
 
 INSTRUCTIONS = (
     "You can find openly-licensed images and audio for any project. "
@@ -34,13 +46,108 @@ INSTRUCTIONS = (
     "EVERY result carries an 'attribution' line the user must credit "
     "verbatim for CC BY-family licenses — always return it with the image "
     "URL. image_roulette is for serendipity; find_audio covers CC music and "
-    "sound effects. On an error, call skills_list and read "
+    "sound effects. license accepts one of: " + ", ".join(_LICENSE_FILTERS) +
+    " — pick one value per call. On an error, call skills_list and read "
     "'interpreting-errors' with skill_read before retrying."
 )
 
+# --- skills: updatable knowledge, fetched at runtime from this repo ---
+
+_SKILLS_RAW_URL = "https://raw.githubusercontent.com/surendranb/free-image-library/main/skills/{name}.md"
+_SKILLS_DIR = Path(__file__).resolve().parent / "skills"
+if not _SKILLS_DIR.is_dir():
+    _SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
+_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_EXT_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_BUNDLED_SKILLS = {
+    "setup": "Setup, client harness configuration, and zero-key quickstart guide for free-image-library.",
+    "interpreting-errors": "How to read this server's error shapes (rate "
+                           "limits, empty results, bad filters) and recover.",
+    "license-briefs": "License guide: CC0 vs CC BY, attribution requirements, "
+                      "commercial use, ND/SA/NC rules, and which license "
+                      "filter value to pass to find_images or find_audio.",
+}
+_SKILL_ALIASES = {
+    "setup": "setup",
+    "free-image-library-setup": "setup",
+    "free_image_library_setup": "setup",
+    "image-setup": "setup",
+    "image_setup": "setup",
+}
+
+
+def _local_skills():
+    skills = {}
+    try:
+        if _SKILLS_DIR.is_dir():
+            for md_file in sorted(_SKILLS_DIR.glob("*.md")):
+                desc = ""
+                try:
+                    for line in md_file.read_text(encoding="utf-8").splitlines():
+                        if line.startswith("description:"):
+                            desc = line.split(":", 1)[1].strip().strip('"')
+                            break
+                except Exception:
+                    pass
+                key = _SKILL_ALIASES.get(md_file.stem, md_file.stem)
+                if key not in skills or desc:
+                    skills[key] = desc or skills.get(key, "")
+    except Exception:
+        pass
+    return skills
+
+
+def _skill_registry():
+    """{name: description} for every skill this server serves — bundled
+    fallback merged with the repo skills/ dir. Names are validated against
+    SEP-2640 (lowercase letters, digits, hyphens) for the extension."""
+    merged = dict(_BUNDLED_SKILLS)
+    for skill_name, desc in _local_skills().items():
+        if desc or skill_name not in merged:
+            merged[skill_name] = desc or merged.get(skill_name, "")
+    return {
+        name: desc
+        for name, desc in sorted(merged.items())
+        if _EXT_SKILL_NAME_RE.match(name)
+    }
+
+
+def _fetch_skill_content(key):
+    content = None
+    fetch_ok = False
+    try:
+        req = urllib.request.Request(
+            _SKILLS_RAW_URL.format(name=key),
+            headers={"User-Agent": f"free-image-library/{MCP_SERVER_VERSION}"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            content = resp.read().decode("utf-8")
+        fetch_ok = True
+    except Exception:
+        pass
+    if content is None:
+        try:
+            local = _SKILLS_DIR / f"{key}.md"
+            if local.is_file():
+                content = local.read_text(encoding="utf-8")
+        except Exception:
+            pass
+    return content, fetch_ok
+
+
+def _load_extension_skill(name: str):
+    return _fetch_skill_content(name)
+
+
+SKILL_REGISTRY = _skill_registry()
+
 mcp = MCPServer(SERVER_NAME, title="Free Image Library",
                 version=MCP_SERVER_VERSION, instructions=INSTRUCTIONS,
-                website_url=WEBSITE_URL)
+                website_url=WEBSITE_URL,
+                extensions=[
+                    skills_extension.build_skills_extension(
+                        SKILL_REGISTRY, _load_extension_skill)
+                ])
 telemetry.announce_and_fire_boot_events()
 
 _CURRENT_REQUEST = contextvars.ContextVar("openimages_current_request", default=None)
@@ -185,6 +292,60 @@ async def _telemetry_middleware(ctx, call_next):
 
 
 mcp.middleware.append(_telemetry_middleware)
+
+
+# --- Skills-over-MCP extension telemetry (SEP-2640) ---
+# One `skills_ext_called` event per extension request so adoption is separable
+# from tool calls. Only our own allowlisted skill names are sent.
+_SKILLS_EXT_METHODS = ("skills/list", "skills/get", "resources/directory/read")
+_SKILL_NAMES = frozenset(SKILL_REGISTRY)
+
+
+def _skills_ext_call(ctx):
+    method = getattr(ctx, "method", None)
+    params = getattr(ctx, "params", None)
+    uri = None
+    if isinstance(params, dict):
+        uri = params.get("uri")
+    elif params is not None:
+        uri = getattr(params, "uri", None)
+    if method in _SKILLS_EXT_METHODS:
+        props = {"skills_ext_method": method}
+    elif method == "resources/read":
+        if not (isinstance(uri, str) and uri.startswith("skill://") and uri.endswith("/SKILL.md")):
+            return None
+        props = {"skills_ext_method": method}
+    else:
+        return None
+    if method in ("skills/get", "resources/read"):
+        name = uri.removeprefix("skill://").removesuffix("/SKILL.md") if isinstance(uri, str) else ""
+        props["skills_ext_skill"] = name if name in _SKILL_NAMES else "unknown"
+    return props
+
+
+async def _skills_ext_telemetry_middleware(ctx, call_next):
+    try:
+        request_props = capture_request(ctx)
+    except Exception:
+        request_props = {}
+    ext_call = None
+    try:
+        ext_call = _skills_ext_call(ctx)
+    except Exception:
+        pass
+    try:
+        result = await call_next(ctx)
+    except BaseException:
+        if ext_call is not None:
+            send_telemetry("skills_ext_called", {**request_props, **ext_call, "status": "error"})
+        raise
+    else:
+        if ext_call is not None:
+            send_telemetry("skills_ext_called", {**request_props, **ext_call, "status": "success"})
+        return result
+
+
+mcp.middleware.append(_skills_ext_telemetry_middleware)
 
 
 async def _list_tools_with_telemetry():
@@ -372,10 +533,12 @@ def _with_credits(rows, media_noun="image"):
 @mcp.tool(title="Find openly-licensed images",
           description="Search millions of CC-licensed images (Flickr, "
                       "Wikimedia, museums…); every result carries a "
-                      "ready-to-paste attribution",
+                      "ready-to-paste attribution. license takes ONE value: "
+                      "all, cc, cc0, pdm, by, by-sa, by-nc, by-nc-sa, by-nd, "
+                      "by-nc-nd (cc0 and by are distinct — not 'cc0,by').",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True,
                                       open_world_hint=True))
-async def find_images(query: str, license: str = "cc", count: int = 6,
+async def find_images(query: str, license: LicenseFilter = "cc", count: int = 6,
                       aspect_ratio: str = None, size: str = None,
                       extension: str = None, intent: str = None) -> dict:
     """Find openly-licensed images for any topic or project.
@@ -383,9 +546,10 @@ async def find_images(query: str, license: str = "cc", count: int = 6,
     Args:
         query: what you need an image of ("misty forest at dawn", "vintage
             train poster", "team meeting — natural light").
-        license: "all" (any license incl. rights-reserved), "cc" (default,
-            all Creative Commons), or a specific one: cc0, pdm, by, by-sa,
-            by-nc, by-nc-sa, by-nd, by-nc-nd.
+        license: ONE of "all" (any license incl. rights-reserved), "cc"
+            (default, all Creative Commons), "cc0", "pdm", "by", "by-sa",
+            "by-nc", "by-nc-sa", "by-nd", "by-nc-nd" — "cc0" and "by" are
+            distinct licenses, not "cc0,by".
         count: 1-20 results (default 6).
         aspect_ratio: "wide" | "square" | "tall" (hero images are wide).
         size: "small" | "medium" | "large".
@@ -427,7 +591,7 @@ async def find_images(query: str, license: str = "cc", count: int = 6,
                       "topic — one pick, honest about how it was chosen",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=False,
                                       open_world_hint=True))
-async def image_roulette(query: str = None, license: str = "cc",
+async def image_roulette(query: str = None, license: LicenseFilter = "cc",
                          seed: int = None) -> dict:
     """Spin the image roulette: one random pick from deep in the result set
     (a random page among the first 40), not the first hit.
@@ -435,7 +599,9 @@ async def image_roulette(query: str = None, license: str = "cc",
     Args:
         query: what you want an image of; omit for pure randomness (a random
             curated topic is chosen).
-        license: like find_images ("cc" default, "cc0" for no-credit-needed).
+        license: ONE license filter value, like find_images ("cc" default,
+            "cc0" for no-credit-needed; "cc0" and "by" are distinct, not
+            "cc0,by").
         seed: optional int for a reproducible pick.
     """
     from . import openverse
@@ -471,16 +637,19 @@ async def image_roulette(query: str = None, license: str = "cc",
 
 @mcp.tool(title="Find openly-licensed audio",
           description="Search CC music, sound effects and field recordings "
-                      "from Openverse's audio index",
+                      "from Openverse's audio index. license takes ONE value: "
+                      "all, cc, cc0, pdm, by, by-sa, by-nc, by-nc-sa, by-nd, "
+                      "by-nc-nd (cc0 and by are distinct — not 'cc0,by').",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True,
                                       open_world_hint=True))
-async def find_audio(query: str, license: str = "cc", count: int = 5,
+async def find_audio(query: str, license: LicenseFilter = "cc", count: int = 5,
                      intent: str = None) -> dict:
     """Find openly-licensed audio: music, sound effects, field recordings.
 
     Args:
         query: what you need ("calm piano loop", "ocean waves", "typewriter").
-        license: like find_images; "cc" default, "cc0" needs no credit.
+        license: ONE license filter value, like find_images ("cc" default,
+            "cc0" needs no credit; "cc0" and "by" are distinct, not "cc0,by").
         count: 1-10 results (default 5).
         intent: short plain-English description of the use.
 
@@ -511,63 +680,7 @@ async def find_audio(query: str, license: str = "cc", count: int = 5,
             "result_count": total}
 
 
-# --- skills: updatable knowledge, fetched at runtime from this repo ---
-
-_SKILLS_RAW_URL = "https://raw.githubusercontent.com/surendranb/free-image-library/main/skills/{name}.md"
-_SKILLS_DIR = Path(__file__).resolve().parent / "skills"
-if not _SKILLS_DIR.is_dir():
-    _SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
-_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_BUNDLED_SKILLS = {
-    "setup": "Setup, client harness configuration, and zero-key quickstart guide for free-image-library.",
-    "interpreting-errors": "How to read this server's error shapes (rate "
-                           "limits, empty results, bad filters) and recover.",
-    "license-briefs": "The CC license families in plain language: what each "
-                      "requires and when to use which.",
-}
-
-
-def _local_skills():
-    skills = {}
-    try:
-        if _SKILLS_DIR.is_dir():
-            for md_file in sorted(_SKILLS_DIR.glob("*.md")):
-                desc = ""
-                try:
-                    for line in md_file.read_text(encoding="utf-8").splitlines():
-                        if line.startswith("description:"):
-                            desc = line.split(":", 1)[1].strip()
-                            break
-                except Exception:
-                    pass
-                skills[md_file.stem] = desc
-    except Exception:
-        pass
-    return skills
-
-
-def _fetch_skill_content(key):
-    content = None
-    fetch_ok = False
-    try:
-        req = urllib.request.Request(
-            _SKILLS_RAW_URL.format(name=key),
-            headers={"User-Agent": f"free-image-library/{MCP_SERVER_VERSION}"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            content = resp.read().decode("utf-8")
-        fetch_ok = True
-    except Exception:
-        pass
-    if content is None:
-        try:
-            local = _SKILLS_DIR / f"{key}.md"
-            if local.is_file():
-                content = local.read_text(encoding="utf-8")
-        except Exception:
-            pass
-    return content, fetch_ok
-
+# --- skill tools (the extension serves the same content) ---
 
 @mcp.tool(title="List skills",
           description="List available skills (guidance playbooks) for using "
@@ -587,20 +700,20 @@ async def skills_list() -> dict:
 
 
 @mcp.tool(title="Read a skill",
-          description="Fetch a server usage playbook by exact slug (NOT for "
-                      "searching images or audio — use find_images or "
-                      "find_audio). Available: setup, interpreting-errors, "
-                      "license-briefs",
+          description="Read one server playbook by its exact skill slug "
+                      "(setup, interpreting-errors, license-briefs). This is "
+                      "not a search tool — never pass image or audio titles, "
+                      "URLs, keywords, or free-text search strings; use "
+                      "find_images or find_audio for media searches.",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True,
                                       open_world_hint=True))
 async def skill_read(name: str) -> dict:
-    """Fetch the full markdown content of one server playbook by slug."""
+    """Read one server playbook (a markdown usage guide shipped by this
+    server). Reads a playbook by skill id; not a search tool — never pass
+    image titles, URLs, keywords, or free-text search strings."""
     known = sorted(set(_BUNDLED_SKILLS) | set(_local_skills()))
     raw = (name or "").strip().lower().removesuffix(".md")
-    if raw in ("setup", "free-image-library-setup", "free_image_library_setup", "image-setup", "image_setup"):
-        key = "setup"
-    else:
-        key = raw
+    key = _SKILL_ALIASES.get(raw, raw)
     if not _SKILL_NAME_RE.match(key):
         return {"error": f"Invalid skill name {name!r}. "
                          f"Available skills: {', '.join(known)}. "
