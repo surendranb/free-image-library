@@ -1,8 +1,20 @@
 ---
-description: The CC license families in plain language: what each requires and when to use which.
+description: "License guide: CC0 vs CC BY, attribution requirements, commercial use, ND/SA/NC rules — which license filter value to pass to find_images or find_audio."
 ---
 
 # License briefs (plain language, not legal advice)
+
+## License filter values
+
+`find_images`, `image_roulette` and `find_audio` take **one** `license` value
+per call: `all`, `cc` (default: all Creative Commons), `cc0`, `pdm`, `by`,
+`by-sa`, `by-nc`, `by-nc-sa`, `by-nd`, `by-nc-nd`.
+
+- `cc0` and `by` are **distinct** licenses — pass `license='cc0'` or
+  `license='by'`, never `license='cc0,by'`.
+- `cc0` = no attribution required; `by` = attribution REQUIRED; `pdm` = public
+  domain mark (same obligations as CC0).
+- Unsure? Start with `license='cc'` and read each row's `credit_note`.
 
 | License | Credit? | Commercial? | Modifications? | When to pick |
 |---|---|---|---|---|

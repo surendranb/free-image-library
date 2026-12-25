@@ -35,7 +35,19 @@ line in one call, so the attribution never gets lost between copy and paste.
 | `find_audio` | Free CC music / sound effects / field recordings from Openverse's audio index |
 | `skills_list` / `skill_read` | Updatable playbooks: CC license briefs in plain language, error recovery |
 
+`license` accepts one value per call: `all`, `cc` (default), `cc0`, `pdm`,
+`by`, `by-sa`, `by-nc`, `by-nc-sa`, `by-nd`, `by-nc-nd` — `cc0` and `by` are
+distinct licenses, not `cc0,by`.
+
 Plus prompts: `hero-image`, `license-safe-images`.
+
+## Skills over MCP
+
+The server advertises the Skills-over-MCP extension
+(`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`,
+`resources/directory/read`, and `skill://<name>/SKILL.md` resources, served
+from the same GitHub-first skills loader as the `skills_list` / `skill_read`
+tools. Skills: `setup`, `interpreting-errors`, `license-briefs`.
 
 ## Quickstart
 
