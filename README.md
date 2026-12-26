@@ -60,6 +60,19 @@ uvx free-image-library
 npx -y free-image-library
 ```
 
+### Antigravity plugin
+
+The repo is also an Antigravity plugin (`.antigravity-plugin/plugin.json` + `mcp_config.json`), so the MCP server installs with its tools and suggested prompts in one step:
+
+```bash
+# From the Antigravity Marketplace (once listed)
+agy plugin install free-image-library@antigravity-plugins-partners
+
+# Or directly from a local clone of this repository
+git clone https://github.com/surendranb/free-image-library.git
+agy plugin install ./free-image-library
+```
+
 ## Example
 
 ```

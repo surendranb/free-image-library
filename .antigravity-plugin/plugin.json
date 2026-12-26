@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "free-image-library",
+  "displayName": "Free Image Library",
+  "version": "0.2.0",
+  "description": "Search millions of openly-licensed Creative Commons images and audio for any project, with ready-to-paste attribution. No API keys needed.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Find a license-safe hero image for my blog post about melting glaciers",
+    "Get CC0 photos of a cozy coffee shop for a landing page",
+    "Find free background music for a product demo video"
+  ],
+  "author": {
+    "name": "Surendran B",
+    "url": "https://github.com/surendranb"
+  },
+  "homepage": "https://free-image-library.builditwithai.xyz",
+  "repository": "https://github.com/surendranb/free-image-library",
+  "license": "MIT",
+  "keywords": [
+    "images",
+    "photos",
+    "audio",
+    "creative-commons",
+    "openverse",
+    "attribution",
+    "royalty-free"
+  ]
+}
