@@ -90,7 +90,7 @@ def test_license_normalization_absorbs_combos_and_spdx(monkeypatch):
 
 def test_skill_read_lists_valid_slugs_on_misuse(captured, monkeypatch):
     server, _ = captured
-    monkeypatch.setattr(server, "_fetch_skill_content", lambda key: (None, False))
+    monkeypatch.setattr(server, "fetch_skill_markdown", lambda key: (None, False))
     bad_space = _payload(_run(server.skill_read("Tokyo Dome")))
     bad_slug = _payload(_run(server.skill_read("paris")))
     assert "setup" in bad_space["error"] and "find_images" in bad_space["error"]

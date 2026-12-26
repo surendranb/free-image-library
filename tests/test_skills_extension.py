@@ -12,8 +12,12 @@ import asyncio
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
+
+import pytest
 
 os.environ.setdefault("FREE_IMAGE_LIBRARY_INTERNAL", "1")
 os.environ.setdefault("DO_NOT_TRACK", "1")
@@ -28,8 +32,16 @@ from mcp.types import Implementation
 
 import free_image_library.telemetry as t
 import free_image_library.server as server
+import free_image_library.skills_catalog as skills_catalog
 
 EXPECTED_SKILLS = {"setup", "interpreting-errors", "license-briefs"}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_skill_cache():
+    skills_catalog.clear_cache()
+    yield
+    skills_catalog.clear_cache()
 
 
 def _offline(*a, **k):
@@ -220,3 +232,143 @@ def test_extension_telemetry():
 
     # Schema version unchanged by the new event/property.
     assert all(pr.get("schema_version") == 2 for (e, pr) in events)
+
+
+def test_loader_caches_github_content_and_falls_back_offline(monkeypatch):
+    calls = []
+
+    def _remote(name):
+        calls.append(name)
+        return f"---\nname: {name}\ndescription: remote\n---\n\n# remote {name}\n", True
+
+    monkeypatch.setattr(skills_catalog, "_fetch_remote", _remote)
+    monkeypatch.setenv("FREE_IMAGE_LIBRARY_SKILL_CACHE_TTL", "60")
+    skills_catalog.clear_cache()
+
+    first = skills_catalog.fetch_skill_markdown("license-briefs")
+    second = skills_catalog.fetch_skill_markdown("license-briefs")
+    assert first == second
+    assert first[1] is True and "remote license-briefs" in first[0]
+    assert calls == ["license-briefs"], "second call must be served from cache"
+
+    # Expired cache + GitHub failure -> bundled skills/<name>/SKILL.md fallback.
+    skills_catalog._SKILL_CACHE["license-briefs"] = (
+        time.monotonic() - 1, first[0], True)
+    monkeypatch.setattr(skills_catalog, "_fetch_remote", lambda name: (None, False))
+    content, fetch_ok = skills_catalog.fetch_skill_markdown("license-briefs")
+    assert fetch_ok is False
+    assert content is not None and "License briefs" in content
+    assert "CC0" in content
+
+
+def test_loader_ttl_expiry_refetches(monkeypatch):
+    calls = []
+
+    def _remote(name):
+        calls.append(name)
+        return f"v{len(calls)}", True
+
+    monkeypatch.setattr(skills_catalog, "_fetch_remote", _remote)
+    monkeypatch.setenv("FREE_IMAGE_LIBRARY_SKILL_CACHE_TTL", "30")
+    skills_catalog.clear_cache()
+    assert skills_catalog.fetch_skill_markdown("setup")[0] == "v1"
+    assert skills_catalog.fetch_skill_markdown("setup")[0] == "v1"
+    skills_catalog._SKILL_CACHE["setup"] = (time.monotonic() - 1, "v1", True)
+    assert skills_catalog.fetch_skill_markdown("setup")[0] == "v2"
+    assert calls == ["setup", "setup"]
+
+
+def test_catalog_fetches_concurrently():
+    registry = {f"skill-{i}": f"desc {i}" for i in range(10)}
+    active = 0
+    peak = 0
+    lock = threading.Lock()
+
+    def _slow_loader(name):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.05)
+        with lock:
+            active -= 1
+        return f"---\nname: {name}\ndescription: x\n---\n\n# {name}\n", True
+
+    start = time.monotonic()
+    catalog = skills_catalog.build_catalog(registry, _slow_loader)
+    elapsed = time.monotonic() - start
+
+    assert len(catalog.skills) == 10
+    assert peak >= 2, f"expected concurrent fetches, peak was {peak}"
+    assert peak <= skills_catalog.FETCH_CONCURRENCY
+    assert elapsed < 0.25, f"10 x 0.05s fetches took {elapsed:.2f}s (sequential)"
+
+
+def test_catalog_is_cached_within_ttl(monkeypatch):
+    calls = []
+    registry = {"setup": "Setup"}
+
+    def _loader(name):
+        calls.append(name)
+        return "# body\n", True
+
+    get_catalog = skills_catalog.cached_catalog_builder(registry, _loader, ttl_seconds=60)
+    first = get_catalog()
+    second = get_catalog()
+    assert first is second
+    assert calls == ["setup"], "catalog rebuild must be skipped within the TTL"
+
+    calls.clear()
+    monkeypatch.setenv("FREE_IMAGE_LIBRARY_SKILL_CACHE_TTL", "0.01")
+    get_short = skills_catalog.cached_catalog_builder(registry, _loader)
+    get_short()
+    time.sleep(0.03)
+    get_short()
+    assert calls == ["setup", "setup"]
+
+
+def test_single_loader_shared_by_extension_resources_and_tools(monkeypatch):
+    fetches = []
+
+    def _remote(name):
+        fetches.append(name)
+        return f"---\nname: {name}\ndescription: x\n---\n\n# remote {name}\n", True
+
+    monkeypatch.setattr(skills_catalog, "_fetch_remote", _remote)
+    skills_catalog.clear_cache()
+
+    assert not hasattr(server, "_fetch_skill_content")
+    assert server.fetch_skill_markdown is skills_catalog.fetch_skill_markdown
+
+    catalog = skills_catalog.build_catalog(server.SKILL_REGISTRY)
+    assert {s.uri for s in catalog.skills.values()} == {
+        f"skill://{n}/SKILL.md" for n in EXPECTED_SKILLS}
+
+    # The legacy fallback tool reads the same cached content: no extra fetches.
+    payload = asyncio.run(server.skill_read("license-briefs"))
+    assert "remote license-briefs" in payload["content"]
+    assert sorted(fetches) == sorted(EXPECTED_SKILLS), fetches
+
+
+def test_bundled_skills_use_single_canonical_layout():
+    skills_dir = skills_catalog.SKILLS_DIR
+    skill_files = sorted(p.relative_to(skills_dir).as_posix() for p in skills_dir.rglob("*.md"))
+    assert skill_files == [
+        f"{name}/SKILL.md" for name in sorted(EXPECTED_SKILLS)], skill_files
+    for name in EXPECTED_SKILLS:
+        text = (skills_dir / name / "SKILL.md").read_text(encoding="utf-8")
+        assert text.startswith(f"---\nname: {name}\n"), name
+
+
+def test_instructions_prefer_extension_and_describe_fallback():
+    instructions = server.INSTRUCTIONS
+    assert "io.modelcontextprotocol/skills" in instructions
+    assert "skills/list" in instructions and "skill://<name>/SKILL.md" in instructions
+    assert "skills_list" in instructions and "skill_read" in instructions
+    tools = asyncio.run(server.mcp.list_tools())
+    by_name = {x.name: x for x in tools}
+    assert "io.modelcontextprotocol/skills" in by_name["skills_list"].description
+    assert "skills/list" in by_name["skills_list"].description
+    assert "fallback" in by_name["skills_list"].description.lower()
+    assert "io.modelcontextprotocol/skills" in by_name["skill_read"].description
+    assert "fallback" in by_name["skill_read"].description.lower()

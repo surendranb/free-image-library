@@ -4,66 +4,44 @@
 
 Advertises the extension through the MCP SDK's `Skills` provider, serving
 `skills/list`, `skills/get`, `resources/directory/read`, and the
-`skill://<skill-name>/SKILL.md` resources. Content comes from the same
-GitHub-first skill loader `skills_list` / `skill_read` use, so skills stay
-updatable on GitHub without a release; those tools and the `skill://<name>`
-resources remain the fallback for clients that do not implement the extension.
+`skill://<skill-name>/SKILL.md` resources. Content comes from the single
+GitHub-first, cached, parallel loader in `skills_catalog`, which the
+`skills_list` / `skill_read` tools and `skill://<name>` resources also use.
+Those tools remain the fallback for clients that do not implement the
+extension.
 """
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Callable, Mapping
 
 from mcp.extensions.skills.catalog import SkillCatalog
 from mcp.extensions.skills.server import Skills
 
-_FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+from .skills_catalog import (
+    build_catalog,
+    cached_catalog_builder,
+    conformant_skill_md,
+    fetch_skill_markdown,
+)
 
-
-def _skill_body(raw: str) -> str:
-    """The markdown body with any legacy frontmatter stripped and one trailing newline."""
-    body = _FRONTMATTER_RE.sub("", raw, count=1).lstrip("\r\n").rstrip()
-    return body + "\n"
-
-
-def conformant_skill_md(name: str, description: str, raw: str) -> str:
-    """A spec-conformant SKILL.md: required name/description frontmatter + the skill body.
-
-    SEP-2640 requires the frontmatter name to match the last segment of the skill's
-    URI path, so the extension normalizes the repo payloads (which carry a legacy
-    `description:` frontmatter and no name) instead of serving them verbatim.
-    """
-    return (
-        "---\n"
-        f"name: {name}\n"
-        f"description: {json.dumps(description, ensure_ascii=False)}\n"
-        "---\n\n"
-        f"{_skill_body(raw)}"
-    )
-
-
-def build_catalog(
-    registry: Mapping[str, str],
-    loader: Callable[[str], tuple[str | None, bool]],
-) -> SkillCatalog:
-    """One skill per registry entry whose content is currently available."""
-    files: dict[str, str] = {}
-    for name, description in registry.items():
-        raw, _fetch_ok = loader(name)
-        if raw is not None:
-            files[f"{name}/SKILL.md"] = conformant_skill_md(name, description, raw)
-    return SkillCatalog(files)
+__all__ = [
+    "build_catalog",
+    "build_skills_extension",
+    "conformant_skill_md",
+    "fetch_skill_markdown",
+]
 
 
 def build_skills_extension(
     registry: Mapping[str, str],
-    loader: Callable[[str], tuple[str | None, bool]],
+    loader: Callable[[str], tuple[str | None, bool]] = fetch_skill_markdown,
+    ttl_seconds: float | None = None,
 ) -> Skills:
-    """The Skills extension provider, reading the registry on every request."""
+    """The Skills extension provider, serving a TTL-cached catalog."""
+    get_catalog = cached_catalog_builder(registry, loader, ttl_seconds)
 
     async def _get_catalog(_ctx) -> SkillCatalog:
-        return build_catalog(registry, loader)
+        return get_catalog()
 
     return Skills(get_catalog=_get_catalog)

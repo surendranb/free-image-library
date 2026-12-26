@@ -1,4 +1,5 @@
 ---
+name: interpreting-errors
 description: How to read this server's error shapes (rate limits, empty results, bad filters) and recover.
 ---
 

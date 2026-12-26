@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Skills performance**: the skills catalog is built concurrently
+  (`ThreadPoolExecutor`, 8 workers) and cached for 10 minutes, so repeated
+  `skills/list`, `skills/get`, and skill resource reads are instant. The
+  bundled `skills/` directory remains the offline fallback when GitHub fails.
+- **One canonical layout and loader**: skills live only at
+  `skills/<name>/SKILL.md`; the duplicate flat copies and second loader are
+  gone. The extension, `skill://` resources, and `skills_list` / `skill_read`
+  all use `skills_catalog.fetch_skill_markdown`.
+- **Instructions**: server instructions and `skills_list` / `skill_read`
+  descriptions now prefer the native `io.modelcontextprotocol/skills`
+  extension when advertised, and mark the tools as the fallback.
+
 ## 0.2.0 — 2026-12-25
 
 Skills-over-MCP extension and license-filter schema visibility.

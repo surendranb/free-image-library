@@ -1,4 +1,5 @@
 ---
+name: license-briefs
 description: "License guide: CC0 vs CC BY, attribution requirements, commercial use, ND/SA/NC rules — which license filter value to pass to find_images or find_audio."
 ---
 
