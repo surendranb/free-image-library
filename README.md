@@ -46,8 +46,11 @@ Plus prompts: `hero-image`, `license-safe-images`.
 The server advertises the Skills-over-MCP extension
 (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`,
 `resources/directory/read`, and `skill://<name>/SKILL.md` resources, served
-from the same GitHub-first skills loader as the `skills_list` / `skill_read`
-tools. Skills: `setup`, `interpreting-errors`, `license-briefs`.
+from one cached, GitHub-first loader (`skills/<name>/SKILL.md`) that fetches
+skills concurrently, with the bundled `skills/` directory as the offline
+fallback. Clients without the extension fall back to the `skills_list` /
+`skill_read` tools, which read the same cached content. Skills: `setup`,
+`interpreting-errors`, `license-briefs`.
 
 ## Quickstart
 

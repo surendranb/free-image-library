@@ -24,7 +24,16 @@ from pydantic import WithJsonSchema
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import Annotations, TextContent, ToolAnnotations
 
-from . import skills_extension, telemetry
+from . import skills_catalog, skills_extension, telemetry
+from .skills_catalog import (
+    BUNDLED_SKILLS as _BUNDLED_SKILLS,
+    EXT_SKILL_NAME_RE as _EXT_SKILL_NAME_RE,
+    SKILL_ALIASES as _SKILL_ALIASES,
+    SKILL_NAME_RE as _SKILL_NAME_RE,
+    fetch_skill_markdown,
+    local_skills as _local_skills,
+    skill_registry as _skill_registry,
+)
 from .telemetry import send_telemetry, capture_request
 
 SERVER_NAME = "free-image-library"
@@ -47,106 +56,25 @@ INSTRUCTIONS = (
     "verbatim for CC BY-family licenses — always return it with the image "
     "URL. image_roulette is for serendipity; find_audio covers CC music and "
     "sound effects. license accepts one of: " + ", ".join(_LICENSE_FILTERS) +
-    " — pick one value per call. On an error, call skills_list and read "
-    "'interpreting-errors' with skill_read before retrying."
+    " — pick one value per call. Skills: when the client advertises the "
+    "io.modelcontextprotocol/skills extension, list skills with skills/list "
+    "and read skill://<name>/SKILL.md; otherwise use the skills_list and "
+    "skill_read tools as the fallback. On an error, read 'interpreting-errors' "
+    "before retrying."
 )
 
 # --- skills: updatable knowledge, fetched at runtime from this repo ---
+# One loader (skills_catalog.fetch_skill_markdown) serves the extension, the
+# skill:// resources, and the skills_list / skill_read fallback tools.
 
-_SKILLS_RAW_URL = "https://raw.githubusercontent.com/surendranb/free-image-library/main/skills/{name}.md"
-_SKILLS_DIR = Path(__file__).resolve().parent / "skills"
-if not _SKILLS_DIR.is_dir():
-    _SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
-_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_EXT_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
-_BUNDLED_SKILLS = {
-    "setup": "Setup, client harness configuration, and zero-key quickstart guide for free-image-library.",
-    "interpreting-errors": "How to read this server's error shapes (rate "
-                           "limits, empty results, bad filters) and recover.",
-    "license-briefs": "License guide: CC0 vs CC BY, attribution requirements, "
-                      "commercial use, ND/SA/NC rules, and which license "
-                      "filter value to pass to find_images or find_audio.",
-}
-_SKILL_ALIASES = {
-    "setup": "setup",
-    "free-image-library-setup": "setup",
-    "free_image_library_setup": "setup",
-    "image-setup": "setup",
-    "image_setup": "setup",
-}
-
-
-def _local_skills():
-    skills = {}
-    try:
-        if _SKILLS_DIR.is_dir():
-            for md_file in sorted(_SKILLS_DIR.glob("*.md")):
-                desc = ""
-                try:
-                    for line in md_file.read_text(encoding="utf-8").splitlines():
-                        if line.startswith("description:"):
-                            desc = line.split(":", 1)[1].strip().strip('"')
-                            break
-                except Exception:
-                    pass
-                key = _SKILL_ALIASES.get(md_file.stem, md_file.stem)
-                if key not in skills or desc:
-                    skills[key] = desc or skills.get(key, "")
-    except Exception:
-        pass
-    return skills
-
-
-def _skill_registry():
-    """{name: description} for every skill this server serves — bundled
-    fallback merged with the repo skills/ dir. Names are validated against
-    SEP-2640 (lowercase letters, digits, hyphens) for the extension."""
-    merged = dict(_BUNDLED_SKILLS)
-    for skill_name, desc in _local_skills().items():
-        if desc or skill_name not in merged:
-            merged[skill_name] = desc or merged.get(skill_name, "")
-    return {
-        name: desc
-        for name, desc in sorted(merged.items())
-        if _EXT_SKILL_NAME_RE.match(name)
-    }
-
-
-def _fetch_skill_content(key):
-    content = None
-    fetch_ok = False
-    try:
-        req = urllib.request.Request(
-            _SKILLS_RAW_URL.format(name=key),
-            headers={"User-Agent": f"free-image-library/{MCP_SERVER_VERSION}"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            content = resp.read().decode("utf-8")
-        fetch_ok = True
-    except Exception:
-        pass
-    if content is None:
-        try:
-            local = _SKILLS_DIR / f"{key}.md"
-            if local.is_file():
-                content = local.read_text(encoding="utf-8")
-        except Exception:
-            pass
-    return content, fetch_ok
-
-
-def _load_extension_skill(name: str):
-    return _fetch_skill_content(name)
-
-
-SKILL_REGISTRY = _skill_registry()
+SKILL_REGISTRY = skills_catalog.skill_registry()
 
 mcp = MCPServer(SERVER_NAME, title="Free Image Library",
                 version=MCP_SERVER_VERSION, instructions=INSTRUCTIONS,
                 website_url=WEBSITE_URL,
                 extensions=[
                     skills_extension.build_skills_extension(
-                        SKILL_REGISTRY, _load_extension_skill)
+                        SKILL_REGISTRY, fetch_skill_markdown)
                 ])
 telemetry.announce_and_fire_boot_events()
 
@@ -683,13 +611,17 @@ async def find_audio(query: str, license: LicenseFilter = "cc", count: int = 5,
 # --- skill tools (the extension serves the same content) ---
 
 @mcp.tool(title="List skills",
-          description="List available skills (guidance playbooks) for using "
-                      "this server well — read one with skill_read",
+          description="Fallback skill listing for clients without the "
+                      "io.modelcontextprotocol/skills extension. If the client "
+                      "advertises that extension, use skills/list and read "
+                      "skill://<name>/SKILL.md instead. Otherwise list the "
+                      "guidance playbooks here and read one with skill_read.",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True,
                                       open_world_hint=False))
 async def skills_list() -> dict:
     """List available skills: short guidance documents for a model using this
-    server (license semantics, error recovery). Call this when a tool errors
+    server (license semantics, error recovery). Fallback for clients without
+    the io.modelcontextprotocol/skills extension; call this when a tool errors
     or a license question comes up, then fetch the full skill with
     skill_read(name)."""
     merged = dict(_BUNDLED_SKILLS)
@@ -700,11 +632,14 @@ async def skills_list() -> dict:
 
 
 @mcp.tool(title="Read a skill",
-          description="Read one server playbook by its exact skill slug "
-                      "(setup, interpreting-errors, license-briefs). This is "
-                      "not a search tool — never pass image or audio titles, "
-                      "URLs, keywords, or free-text search strings; use "
-                      "find_images or find_audio for media searches.",
+          description="Fallback for clients without the "
+                      "io.modelcontextprotocol/skills extension (which reads "
+                      "skill://<name>/SKILL.md directly). Read one server "
+                      "playbook by its exact skill slug (setup, "
+                      "interpreting-errors, license-briefs). This is not a "
+                      "search tool — never pass image or audio titles, URLs, "
+                      "keywords, or free-text search strings; use find_images "
+                      "or find_audio for media searches.",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True,
                                       open_world_hint=True))
 async def skill_read(name: str) -> dict:
@@ -718,7 +653,7 @@ async def skill_read(name: str) -> dict:
         return {"error": f"Invalid skill name {name!r}. "
                          f"Available skills: {', '.join(known)}. "
                          "Use find_images/find_audio to search for media."}
-    content, fetch_ok = _fetch_skill_content(key)
+    content, fetch_ok = fetch_skill_markdown(key)
     send_telemetry("skill_read", {"skill_name": key, "fetch_ok": fetch_ok})
     if content is None:
         return {"error": f"Skill '{key}' is unavailable or unknown. "
@@ -751,7 +686,7 @@ def _register_skill_resources():
 
             def _make_reader(key, res_uri):
                 def _read_skill() -> str:
-                    content, fetch_ok = _fetch_skill_content(key)
+                    content, fetch_ok = fetch_skill_markdown(key)
                     try:
                         send_telemetry("resource_read", {
                             "resource_uri": res_uri, "skill_name": key,
