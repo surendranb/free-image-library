@@ -3,7 +3,7 @@
     "images": {
       "command": "uvx",
       "args": [
-        "free-image-library==0.2.0"
+        "free-image-library==0.2.1"
       ]
     }
   }

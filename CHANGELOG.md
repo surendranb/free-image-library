@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-12-27
 
 - **Skills performance**: the skills catalog is built concurrently
   (`ThreadPoolExecutor`, 8 workers) and cached for 10 minutes, so repeated

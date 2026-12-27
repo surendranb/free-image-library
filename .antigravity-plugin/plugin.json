@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "free-image-library",
   "displayName": "Free Image Library",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Search millions of openly-licensed Creative Commons images and audio for any project, with ready-to-paste attribution. No API keys needed.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
